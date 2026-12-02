@@ -29,6 +29,7 @@ const el = {
   leaveBtn: $("leave-btn"),
   peopleCount: $("people-count"),
   peopleList: $("people-list"),
+  quizNote: $("quiz-note"),
   quizInitials: $("quiz-initials"),
   quizInfo: $("quiz-info"),
   quizSolved: $("quiz-solved"),
@@ -190,7 +191,8 @@ function openRoom(code) {
     onConnection: renderConnection,
     onError: (err) => showError("방 소식을 주고받지 못했어요.", err),
   });
-  el.textInput.focus();
+  el.textInput.focus({ preventScroll: true }); // 초성 메모지가 화면 밖으로 밀리지 않게
+  window.scrollTo(0, 0);
 }
 
 function leaveRoom() {
@@ -211,16 +213,42 @@ function renderConnection(state) {
   else setStatus("서버에 연결하는 중…");
 }
 
+// 사람마다 스티커 색을 하나 고른다 (산호·노랑·청록). 같은 사람은 늘 같은 색.
+function stickerTone(uid) {
+  let sum = 0;
+  for (const ch of uid) sum = (sum + ch.charCodeAt(0)) % 997;
+  return ["coral", "yellow", "teal"][sum % 3];
+}
+
+function starIcon() {
+  const ns = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(ns, "svg");
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("aria-hidden", "true");
+  svg.classList.add("star");
+  const path = document.createElementNS(ns, "path");
+  path.setAttribute("d", "M12 2.6l2.8 5.9 6.5.8-4.8 4.5 1.2 6.4L12 17l-5.7 3.2 1.2-6.4-4.8-4.5 6.5-.8z");
+  svg.append(path);
+  return svg;
+}
+
 function renderPeople(people) {
   people.sort((a, b) => Number(b.me) - Number(a.me) || Number(b.here) - Number(a.here) || a.name.localeCompare(b.name, "ko"));
   const items = people.map((person) => {
     const li = document.createElement("li");
     li.className = person.here ? "person here" : "person away";
 
+    // 별명 첫 글자를 넣은 동그란 스티커. 들어와 있으면 청록 점이 붙는다.
+    const sticker = document.createElement("span");
+    sticker.className = `sticker tone-${stickerTone(person.uid)}`;
+    sticker.setAttribute("aria-hidden", "true");
+    sticker.textContent = Array.from(person.name || "?")[0];
     const dot = document.createElement("span");
     dot.className = "dot";
-    dot.setAttribute("aria-hidden", "true");
+    sticker.append(dot);
 
+    const info = document.createElement("span");
+    info.className = "person-info";
     const name = document.createElement("span");
     name.className = "person-name";
     name.textContent = person.name || "(별명 없음)";
@@ -230,16 +258,22 @@ function renderPeople(people) {
       me.textContent = "나";
       name.append(" ", me);
     }
-
-    const score = document.createElement("span");
-    score.className = "score";
-    score.textContent = `${person.score}점`;
-
     const state = document.createElement("span");
     state.className = "person-state";
     state.textContent = person.here ? "들어와 있음" : person.checking ? "확인하는 중…" : "나가 있음";
+    info.append(name, state);
 
-    li.append(dot, name, score, state);
+    // 점수: 노란 별 옆에 숫자
+    const score = document.createElement("span");
+    score.className = "score";
+    const number = document.createElement("span");
+    number.textContent = String(person.score);
+    const unit = document.createElement("span");
+    unit.className = "sr-only";
+    unit.textContent = "점";
+    score.append(starIcon(), number, unit);
+
+    li.append(sticker, info, score);
     return li;
   });
   el.peopleList.replaceChildren(...items);
@@ -251,19 +285,35 @@ function renderPeople(people) {
 
 // ── 초성 퀴즈 ───────────────────────────────────────────────
 
-let lastSolvedId = null;
+// 바로 전에 화면에 그린 문제. 보고 있던 문제를 누가 맞힌 순간을 알아내는 데 쓴다.
+let shownQuiz = null;
+
+// 애니메이션을 처음부터 다시 틀기
+function replay(node, className) {
+  node.classList.remove(className);
+  void node.offsetWidth;
+  node.classList.add(className);
+}
+
+function setInitials(text) {
+  el.quizInitials.textContent = text;
+  // 글자 수에 맞춰 메모지 안에 꽉 차게 크기를 정한다
+  el.quizInitials.style.setProperty("--len", String(Math.max(2, Array.from(text).length)));
+}
 
 function renderQuiz(quiz) {
+  const before = shownQuiz;
+  shownQuiz = quiz ? { id: quiz.id, solved: Boolean(quiz.solved) } : null;
+
   if (!quiz) {
-    el.quizInitials.textContent = "?";
+    setInitials("?");
     el.quizInitials.classList.add("blank");
     el.quizInfo.textContent = "아직 문제가 없어요. 아래에 낱말을 적어 첫 문제를 내 보세요.";
     el.quizSolved.hidden = true;
-    lastSolvedId = null;
     return;
   }
 
-  el.quizInitials.textContent = quiz.initials;
+  setInitials(quiz.initials);
   el.quizInitials.classList.remove("blank");
 
   if (quiz.solved) {
@@ -274,19 +324,17 @@ function renderQuiz(quiz) {
     answer.textContent = `정답: ${quiz.solved.answer}`;
     el.quizSolved.append(who, answer);
     el.quizSolved.hidden = false;
-    if (lastSolvedId !== quiz.id) {
-      // 새로 맞힌 순간에만 반짝 효과를 다시 준다
-      el.quizSolved.classList.remove("pop");
-      void el.quizSolved.offsetWidth;
-      el.quizSolved.classList.add("pop");
-      lastSolvedId = quiz.id;
+    if (before && before.id === quiz.id && !before.solved) {
+      // 보고 있던 문제를 방금 누가 맞혔다: 메모지가 튀어 오르고 도장이 찍힌다
+      replay(el.quizNote, "jump");
+      replay(el.quizSolved, "stamped");
     }
     el.quizInfo.textContent = "누구나 새 문제를 낼 수 있어요.";
     return;
   }
 
   el.quizSolved.hidden = true;
-  lastSolvedId = null;
+  if (!before || before.id !== quiz.id) replay(el.quizNote, "fresh"); // 새 문제가 붙었다
   if (quiz.byMe) {
     el.quizInfo.textContent = "내가 낸 문제예요. 친구들이 대화창에 답을 쓸 때까지 기다려요.";
   } else if (quiz.byHere) {

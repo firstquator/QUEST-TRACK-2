@@ -4,13 +4,16 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>초성 퀴즈 채팅방</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Gowun+Dodum&family=Jua&display=swap">
   <link rel="stylesheet" href="style.css">
   <script type="module" src="app.js"></script>
 </head>
 <body>
   <div class="page">
     <header class="top">
-      <h1>초성 퀴즈 채팅방</h1>
+      <h1><span class="title-mark">초성 퀴즈</span> 채팅방</h1>
       <p id="status" class="status" role="status">준비하는 중…</p>
     </header>
 
@@ -19,17 +22,17 @@
     <main>
       <!-- 대기실: 방 만들기, 방 들어가기 -->
       <section id="lobby" class="lobby" aria-label="대기실">
-        <div class="card">
+        <div class="card card-create">
           <h2>방 만들기</h2>
           <p class="hint">누르면 새 방의 코드 네 글자가 나와요. 친구들에게 알려 주고 함께 초성 퀴즈를 풀어요.</p>
-          <button id="create-btn" class="btn" type="button" disabled>방 만들기</button>
-          <p id="created" class="created" hidden>
-            <span>방 코드</span>
-            <strong id="created-code" class="code"></strong>
+          <button id="create-btn" class="btn btn-yellow" type="button" disabled>방 만들기</button>
+          <p id="created" class="ticket ticket-big" hidden>
+            <span class="ticket-label">방 코드</span>
+            <strong id="created-code" class="ticket-code"></strong>
           </p>
         </div>
 
-        <form id="join-form" class="card" autocomplete="off">
+        <form id="join-form" class="card card-join" autocomplete="off">
           <h2>방 들어가기</h2>
           <label class="field">
             <span>방 코드</span>
@@ -40,42 +43,47 @@
             <span>별명 <small>(10글자까지)</small></span>
             <input id="name-input" type="text" maxlength="10" placeholder="친구들에게 보일 이름" required>
           </label>
-          <button id="join-btn" class="btn" type="submit" disabled>들어가기</button>
+          <button id="join-btn" class="btn btn-teal" type="submit" disabled>들어가기</button>
         </form>
       </section>
 
       <!-- 방 안: 사람들과 점수, 퀴즈, 대화 -->
       <section id="room" class="room" aria-label="채팅방" hidden>
-        <aside class="card people">
+        <aside class="card card-people">
           <h2>방에 있는 사람 <span id="people-count" class="count"></span></h2>
           <ul id="people-list" class="people-list"></ul>
         </aside>
 
         <div class="room-main">
-        <section class="card quiz" aria-label="초성 퀴즈">
-          <h2>초성 퀴즈</h2>
-          <p id="quiz-initials" class="initials blank" aria-live="polite">?</p>
-          <p id="quiz-solved" class="solved" role="status" hidden></p>
-          <p id="quiz-info" class="hint quiz-info"></p>
-          <form id="quiz-form" class="quiz-form" autocomplete="off">
-            <input id="quiz-input" type="text" maxlength="10" placeholder="낱말 (한글 2~10자)" aria-label="문제로 낼 낱말">
-            <button id="quiz-btn" class="btn" type="submit" disabled>문제 내기</button>
-          </form>
-        </section>
+          <section class="card card-quiz" aria-label="초성 퀴즈">
+            <h2>초성 퀴즈</h2>
+            <div id="quiz-note" class="note">
+              <p id="quiz-initials" class="initials blank" aria-live="polite">?</p>
+              <p id="quiz-solved" class="stamp" role="status" hidden></p>
+            </div>
+            <p id="quiz-info" class="hint quiz-info"></p>
+            <form id="quiz-form" class="quiz-form" autocomplete="off">
+              <input id="quiz-input" type="text" maxlength="10" placeholder="낱말 (한글 2~10자)" aria-label="문제로 낼 낱말">
+              <button id="quiz-btn" class="btn btn-coral" type="submit" disabled>문제 내기</button>
+            </form>
+          </section>
 
-        <section class="card chat">
-          <div class="chat-head">
-            <h2>대화</h2>
-            <p class="room-label">방 <strong id="room-code" class="code"></strong></p>
-            <button id="leave-btn" class="btn ghost" type="button">방에서 나가기</button>
-          </div>
-          <ol id="message-list" class="message-list" role="log" aria-label="대화 내용"></ol>
-          <p id="no-messages" class="hint empty" hidden>아직 대화가 없어요. 첫 말을 보내 보세요.</p>
-          <form id="send-form" class="send-form" autocomplete="off">
-            <input id="text-input" type="text" maxlength="200" placeholder="답이나 할 말을 적어요 (200글자까지)" aria-label="보낼 말">
-            <button id="send-btn" class="btn" type="submit" disabled>보내기</button>
-          </form>
-        </section>
+          <section class="card card-chat">
+            <div class="chat-head">
+              <h2>대화</h2>
+              <p class="ticket">
+                <span class="ticket-label">방 코드</span>
+                <strong id="room-code" class="ticket-code"></strong>
+              </p>
+              <button id="leave-btn" class="btn btn-plain btn-small" type="button">방에서 나가기</button>
+            </div>
+            <ol id="message-list" class="message-list" role="log" aria-label="대화 내용"></ol>
+            <p id="no-messages" class="hint empty" hidden>아직 대화가 없어요. 첫 말을 보내 보세요.</p>
+            <form id="send-form" class="send-form" autocomplete="off">
+              <input id="text-input" type="text" maxlength="200" placeholder="답이나 할 말을 적어요 (200글자까지)" aria-label="보낼 말">
+              <button id="send-btn" class="btn btn-teal" type="submit" disabled>보내기</button>
+            </form>
+          </section>
         </div>
       </section>
     </main>
