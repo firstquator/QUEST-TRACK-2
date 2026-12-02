@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>8주차 채팅방</title>
+  <link rel="stylesheet" href="style.css">
+  <script type="module" src="app.js"></script>
+</head>
+<body>
+  <div class="page">
+    <header class="top">
+      <h1>8주차 채팅방</h1>
+      <p id="status" class="status" role="status">준비하는 중…</p>
+    </header>
+
+    <p id="error" class="error" role="alert" hidden></p>
+
+    <main>
+      <!-- 대기실: 방 만들기, 방 들어가기 -->
+      <section id="lobby" class="lobby" aria-label="대기실">
+        <div class="card">
+          <h2>방 만들기</h2>
+          <p class="hint">누르면 새 방의 코드 네 글자가 나와요. 친구들에게 알려 주세요.</p>
+          <button id="create-btn" class="btn" type="button" disabled>방 만들기</button>
+          <p id="created" class="created" hidden>
+            <span>방 코드</span>
+            <strong id="created-code" class="code"></strong>
+          </p>
+        </div>
+
+        <form id="join-form" class="card" autocomplete="off">
+          <h2>방 들어가기</h2>
+          <label class="field">
+            <span>방 코드</span>
+            <input id="code-input" class="code-input" type="text" inputmode="text"
+                   maxlength="4" placeholder="ABCD" spellcheck="false" autocapitalize="characters" required>
+          </label>
+          <label class="field">
+            <span>별명 <small>(10글자까지)</small></span>
+            <input id="name-input" type="text" maxlength="10" placeholder="친구들에게 보일 이름" required>
+          </label>
+          <button id="join-btn" class="btn" type="submit" disabled>들어가기</button>
+        </form>
+      </section>
+
+      <!-- 방 안: 사람들, 대화 -->
+      <section id="room" class="room" aria-label="채팅방" hidden>
+        <aside class="card people">
+          <h2>방에 있는 사람 <span id="people-count" class="count"></span></h2>
+          <ul id="people-list" class="people-list"></ul>
+        </aside>
+
+        <section class="card chat">
+          <div class="chat-head">
+            <h2>대화</h2>
+            <p class="room-label">방 <strong id="room-code" class="code"></strong></p>
+            <button id="leave-btn" class="btn ghost" type="button">방에서 나가기</button>
+          </div>
+          <ol id="message-list" class="message-list" role="log" aria-label="대화 내용"></ol>
+          <p id="no-messages" class="hint empty" hidden>아직 대화가 없어요. 첫 말을 보내 보세요.</p>
+          <form id="send-form" class="send-form" autocomplete="off">
+            <input id="text-input" type="text" maxlength="200" placeholder="할 말을 적어요 (200글자까지)" aria-label="보낼 말">
+            <button id="send-btn" class="btn" type="submit" disabled>보내기</button>
+          </form>
+        </section>
+      </section>
+    </main>
+  </div>
+</body>
+</html>

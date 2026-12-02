@@ -1,0 +1,329 @@
+// 화면 코드. 데이터베이스와 주고받는 일은 모두 db.js 에 맡긴다.
+import {
+  signIn,
+  createRoom,
+  joinRoom,
+  myNameIn,
+  enterRoom,
+  normalizeRoomCode,
+  isRoomCode,
+  pauseConnection,
+  resumeConnection,
+  describeError,
+} from "./db.js";
+
+const $ = (id) => document.getElementById(id);
+const el = {
+  status: $("status"),
+  error: $("error"),
+  lobby: $("lobby"),
+  createBtn: $("create-btn"),
+  created: $("created"),
+  createdCode: $("created-code"),
+  joinForm: $("join-form"),
+  codeInput: $("code-input"),
+  nameInput: $("name-input"),
+  joinBtn: $("join-btn"),
+  room: $("room"),
+  roomCode: $("room-code"),
+  leaveBtn: $("leave-btn"),
+  peopleCount: $("people-count"),
+  peopleList: $("people-list"),
+  messageList: $("message-list"),
+  noMessages: $("no-messages"),
+  sendForm: $("send-form"),
+  textInput: $("text-input"),
+  sendBtn: $("send-btn"),
+};
+
+const BASE_TITLE = document.title;
+let room = null; // 지금 들어가 있는 방 (db.js 의 enterRoom 결과)
+let roomCode = null;
+let routing = Promise.resolve();
+
+// ── 알림 글 ─────────────────────────────────────────────────
+
+function showError(what, err) {
+  console.error(err);
+  el.error.textContent = `${what} ${describeError(err)}`;
+  el.error.hidden = false;
+}
+
+function clearError() {
+  el.error.hidden = true;
+  el.error.textContent = "";
+}
+
+function setStatus(text, tone = "") {
+  el.status.textContent = text;
+  el.status.dataset.tone = tone;
+}
+
+// ── 주소의 #방코드 로 지금 있는 곳을 정한다 ─────────────────
+// 방에 들어가면 주소가 …/#ABCD 가 된다. 뒤로 가면 방에서 나오고, 앞으로 가면 다시 들어간다.
+
+function codeFromHash() {
+  const code = normalizeRoomCode(decodeURIComponent(location.hash.slice(1)));
+  return isRoomCode(code) ? code : null;
+}
+
+function lobbyUrl() {
+  return location.pathname + location.search;
+}
+
+function route() {
+  routing = routing.then(applyRoute, applyRoute);
+  return routing;
+}
+
+async function applyRoute() {
+  const code = codeFromHash();
+  if (code && code === roomCode) return;
+  leaveRoom();
+  if (!code) {
+    showLobby();
+    return;
+  }
+
+  setStatus("방을 확인하는 중…");
+  let name;
+  try {
+    name = await myNameIn(code);
+  } catch (err) {
+    showLobby();
+    showError("방에 들어가지 못했어요.", err);
+    return;
+  }
+  if (codeFromHash() !== code) return; // 그 사이 주소가 바뀌었다
+
+  if (!name) {
+    // 아직 이 방의 사람이 아니다. 별명부터 적게 한다.
+    history.replaceState(null, "", lobbyUrl());
+    showLobby();
+    el.codeInput.value = code;
+    el.nameInput.focus();
+    return;
+  }
+  openRoom(code);
+}
+
+function goToRoom(code) {
+  if (codeFromHash() === code) route();
+  else location.hash = code;
+}
+
+// ── 대기실: 방 만들기와 들어가기 ────────────────────────────
+
+function showLobby() {
+  el.room.hidden = true;
+  el.lobby.hidden = false;
+  document.title = BASE_TITLE;
+  setStatus("로그인됨", "ok");
+}
+
+el.codeInput.addEventListener("input", () => {
+  el.codeInput.value = normalizeRoomCode(el.codeInput.value);
+});
+
+el.createBtn.addEventListener("click", async () => {
+  el.createBtn.disabled = true;
+  el.createBtn.textContent = "만드는 중…";
+  try {
+    const code = await createRoom();
+    clearError();
+    el.createdCode.textContent = code;
+    el.created.hidden = false;
+    el.codeInput.value = code;
+    el.nameInput.focus();
+  } catch (err) {
+    showError("방을 만들지 못했어요.", err);
+  } finally {
+    el.createBtn.disabled = false;
+    el.createBtn.textContent = "방 만들기";
+  }
+});
+
+el.joinForm.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  el.joinBtn.disabled = true;
+  el.joinBtn.textContent = "들어가는 중…";
+  try {
+    const code = await joinRoom(el.codeInput.value, el.nameInput.value);
+    clearError();
+    goToRoom(code);
+  } catch (err) {
+    showError("방에 들어가지 못했어요.", err);
+  } finally {
+    el.joinBtn.disabled = false;
+    el.joinBtn.textContent = "들어가기";
+  }
+});
+
+// ── 방 안 ───────────────────────────────────────────────────
+
+function openRoom(code) {
+  clearError();
+  roomCode = code;
+  el.roomCode.textContent = code;
+  el.peopleList.replaceChildren();
+  el.peopleCount.textContent = "";
+  el.messageList.replaceChildren();
+  el.noMessages.hidden = true;
+  el.sendBtn.disabled = true;
+  el.lobby.hidden = true;
+  el.room.hidden = false;
+  document.title = `${code} · ${BASE_TITLE}`;
+  setStatus("서버에 연결하는 중…");
+
+  room = enterRoom(code, {
+    onPeople: renderPeople,
+    onMessages: renderMessages,
+    onConnection: renderConnection,
+    onError: (err) => showError("방 소식을 주고받지 못했어요.", err),
+  });
+  el.textInput.focus();
+}
+
+function leaveRoom() {
+  if (!room) return;
+  room.leave();
+  room = null;
+  roomCode = null;
+}
+
+el.leaveBtn.addEventListener("click", () => {
+  history.pushState(null, "", lobbyUrl());
+  route();
+});
+
+function renderConnection(state) {
+  if (state === "connected") setStatus("연결됨", "ok");
+  else if (state === "reconnecting") setStatus("연결이 끊겼어요. 다시 연결하는 중…", "warn");
+  else setStatus("서버에 연결하는 중…");
+}
+
+function renderPeople(people) {
+  people.sort((a, b) => Number(b.me) - Number(a.me) || Number(b.here) - Number(a.here) || a.name.localeCompare(b.name, "ko"));
+  const items = people.map((person) => {
+    const li = document.createElement("li");
+    li.className = person.here ? "person here" : "person away";
+
+    const dot = document.createElement("span");
+    dot.className = "dot";
+    dot.setAttribute("aria-hidden", "true");
+
+    const name = document.createElement("span");
+    name.className = "person-name";
+    name.textContent = person.name || "(별명 없음)";
+    if (person.me) {
+      const me = document.createElement("span");
+      me.className = "me-tag";
+      me.textContent = "나";
+      name.append(" ", me);
+    }
+
+    const state = document.createElement("span");
+    state.className = "person-state";
+    state.textContent = person.here ? "들어와 있음" : person.checking ? "확인하는 중…" : "나가 있음";
+
+    li.append(dot, name, state);
+    return li;
+  });
+  el.peopleList.replaceChildren(...items);
+  const hereCount = people.filter((p) => p.here).length;
+  el.peopleCount.textContent = `${hereCount}/${people.length}`;
+  el.sendBtn.disabled = false;
+}
+
+const timeFormat = new Intl.DateTimeFormat("ko-KR", { hour: "numeric", minute: "2-digit" });
+const dayTimeFormat = new Intl.DateTimeFormat("ko-KR", {
+  month: "long",
+  day: "numeric",
+  hour: "numeric",
+  minute: "2-digit",
+});
+
+function formatAt(at) {
+  const date = new Date(at);
+  const today = date.toDateString() === new Date().toDateString();
+  return (today ? timeFormat : dayTimeFormat).format(date);
+}
+
+function renderMessages(messages) {
+  const list = el.messageList;
+  const nearBottom = list.scrollHeight - list.scrollTop - list.clientHeight < 80;
+  const lastBefore = list.lastElementChild?.dataset.id;
+
+  const items = messages.map((m) => {
+    const li = document.createElement("li");
+    li.className = m.mine ? "message mine" : "message";
+    li.dataset.id = m.id;
+
+    const meta = document.createElement("div");
+    meta.className = "meta";
+    const who = document.createElement("span");
+    who.className = "who";
+    who.textContent = m.name || "(별명 없음)";
+    meta.append(who);
+    if (m.at !== null) {
+      const time = document.createElement("time");
+      time.dateTime = new Date(m.at).toISOString();
+      time.textContent = formatAt(m.at);
+      meta.append(time);
+    }
+
+    const text = document.createElement("p");
+    text.className = "text";
+    text.textContent = m.text;
+
+    li.append(meta, text);
+    return li;
+  });
+  list.replaceChildren(...items);
+  el.noMessages.hidden = messages.length > 0;
+
+  const last = messages.at(-1);
+  const newMine = last && last.mine && last.id !== lastBefore;
+  if (nearBottom || newMine) list.scrollTop = list.scrollHeight;
+}
+
+el.sendForm.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  if (!room) return;
+  const text = el.textInput.value;
+  if (!text.trim()) return;
+  el.textInput.value = "";
+  try {
+    await room.send(text);
+    clearError();
+  } catch (err) {
+    if (!el.textInput.value) el.textInput.value = text; // 못 보낸 말은 돌려놓는다
+    showError("말을 보내지 못했어요.", err);
+  }
+});
+
+// ── 페이지를 떠날 때와 돌아올 때 ────────────────────────────
+
+window.addEventListener("pagehide", () => pauseConnection());
+window.addEventListener("pageshow", (event) => {
+  if (event.persisted) resumeConnection();
+});
+window.addEventListener("hashchange", route);
+
+// ── 시작 ───────────────────────────────────────────────────
+
+async function start() {
+  setStatus("로그인하는 중…");
+  try {
+    await signIn();
+  } catch (err) {
+    setStatus("로그인하지 못했어요", "warn");
+    showError("로그인하지 못했어요.", err);
+    return;
+  }
+  el.createBtn.disabled = false;
+  el.joinBtn.disabled = false;
+  route();
+}
+
+start();
