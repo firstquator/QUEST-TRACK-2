@@ -29,6 +29,12 @@ const el = {
   leaveBtn: $("leave-btn"),
   peopleCount: $("people-count"),
   peopleList: $("people-list"),
+  quizInitials: $("quiz-initials"),
+  quizInfo: $("quiz-info"),
+  quizSolved: $("quiz-solved"),
+  quizForm: $("quiz-form"),
+  quizInput: $("quiz-input"),
+  quizBtn: $("quiz-btn"),
   messageList: $("message-list"),
   noMessages: $("no-messages"),
   sendForm: $("send-form"),
@@ -170,6 +176,8 @@ function openRoom(code) {
   el.messageList.replaceChildren();
   el.noMessages.hidden = true;
   el.sendBtn.disabled = true;
+  el.quizBtn.disabled = true;
+  renderQuiz(null);
   el.lobby.hidden = true;
   el.room.hidden = false;
   document.title = `${code} · ${BASE_TITLE}`;
@@ -178,6 +186,7 @@ function openRoom(code) {
   room = enterRoom(code, {
     onPeople: renderPeople,
     onMessages: renderMessages,
+    onQuiz: renderQuiz,
     onConnection: renderConnection,
     onError: (err) => showError("방 소식을 주고받지 못했어요.", err),
   });
@@ -222,18 +231,87 @@ function renderPeople(people) {
       name.append(" ", me);
     }
 
+    const score = document.createElement("span");
+    score.className = "score";
+    score.textContent = `${person.score}점`;
+
     const state = document.createElement("span");
     state.className = "person-state";
     state.textContent = person.here ? "들어와 있음" : person.checking ? "확인하는 중…" : "나가 있음";
 
-    li.append(dot, name, state);
+    li.append(dot, name, score, state);
     return li;
   });
   el.peopleList.replaceChildren(...items);
   const hereCount = people.filter((p) => p.here).length;
   el.peopleCount.textContent = `${hereCount}/${people.length}`;
   el.sendBtn.disabled = false;
+  el.quizBtn.disabled = false;
 }
+
+// ── 초성 퀴즈 ───────────────────────────────────────────────
+
+let lastSolvedId = null;
+
+function renderQuiz(quiz) {
+  if (!quiz) {
+    el.quizInitials.textContent = "?";
+    el.quizInitials.classList.add("blank");
+    el.quizInfo.textContent = "아직 문제가 없어요. 아래에 낱말을 적어 첫 문제를 내 보세요.";
+    el.quizSolved.hidden = true;
+    lastSolvedId = null;
+    return;
+  }
+
+  el.quizInitials.textContent = quiz.initials;
+  el.quizInitials.classList.remove("blank");
+
+  if (quiz.solved) {
+    el.quizSolved.replaceChildren();
+    const who = document.createElement("strong");
+    who.textContent = `${quiz.solved.name || "(별명 없음)"} 님이 맞혔습니다`;
+    const answer = document.createElement("span");
+    answer.textContent = `정답: ${quiz.solved.answer}`;
+    el.quizSolved.append(who, answer);
+    el.quizSolved.hidden = false;
+    if (lastSolvedId !== quiz.id) {
+      // 새로 맞힌 순간에만 반짝 효과를 다시 준다
+      el.quizSolved.classList.remove("pop");
+      void el.quizSolved.offsetWidth;
+      el.quizSolved.classList.add("pop");
+      lastSolvedId = quiz.id;
+    }
+    el.quizInfo.textContent = "누구나 새 문제를 낼 수 있어요.";
+    return;
+  }
+
+  el.quizSolved.hidden = true;
+  lastSolvedId = null;
+  if (quiz.byMe) {
+    el.quizInfo.textContent = "내가 낸 문제예요. 친구들이 대화창에 답을 쓸 때까지 기다려요.";
+  } else if (quiz.byHere) {
+    el.quizInfo.textContent = `${quiz.byName || "(별명 없음)"} 님이 낸 문제예요. 대화창에 답을 써 보세요.`;
+  } else {
+    el.quizInfo.textContent = `${quiz.byName || "(별명 없음)"} 님이 낸 문제예요. 대화창에 답을 써 보세요. 문제 낸 사람이 나가 있어서 새 문제를 낼 수도 있어요.`;
+  }
+}
+
+el.quizForm.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  if (!room) return;
+  el.quizBtn.disabled = true;
+  el.quizBtn.textContent = "내는 중…";
+  try {
+    await room.postQuiz(el.quizInput.value);
+    el.quizInput.value = "";
+    clearError();
+  } catch (err) {
+    showError("문제를 내지 못했어요.", err);
+  } finally {
+    el.quizBtn.disabled = false;
+    el.quizBtn.textContent = "문제 내기";
+  }
+});
 
 const timeFormat = new Intl.DateTimeFormat("ko-KR", { hour: "numeric", minute: "2-digit" });
 const dayTimeFormat = new Intl.DateTimeFormat("ko-KR", {

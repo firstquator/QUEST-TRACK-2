@@ -24,6 +24,7 @@ import {
   query,
   limitToLast,
   onDisconnect,
+  runTransaction,
   serverTimestamp,
   goOffline,
   goOnline,
@@ -118,6 +119,63 @@ export function isRoomCode(text) {
   return ROOM_CODE_PATTERN.test(String(text ?? ""));
 }
 
+// ── 초성 퀴즈 도우미 ─────────────────────────────────────────
+
+// 문제로 낼 낱말: 띄어쓰기 없는 한글 2~10글자
+const WORD_PATTERN = /^[가-힣]{2,10}$/;
+export const WORD_MAX = 10;
+const INITIALS = "ㄱㄲㄴㄷㄸㄹㅁㅂㅃㅅㅆㅇㅈㅉㅊㅋㅌㅍㅎ";
+
+// 띄어쓰기를 모두 뺀다. "바 나 나" 도 "바나나" 로 본다.
+function compact(text) {
+  return String(text ?? "").replace(/\s+/g, "");
+}
+
+function checkWord(word) {
+  if (!WORD_PATTERN.test(word)) {
+    throw new ChatError("bad-word", `낱말은 한글 2~${WORD_MAX}글자로 적어 주세요. (영어·숫자·자음만은 안 돼요)`);
+  }
+}
+
+// "사과" → "ㅅㄱ"
+function toInitials(word) {
+  return Array.from(word, (ch) => INITIALS[Math.floor((ch.charCodeAt(0) - 0xac00) / 588)]).join("");
+}
+
+// 정답 글자를 state 칸에 그대로 두면 누구나 개발자 도구로 볼 수 있다.
+// 그래서 문제 번호와 정답을 섞은 지문(SHA-256)만 둔다. 답이 맞는지는 같은 지문이 나오는지로 본다.
+async function answerHash(quizId, word) {
+  const bytes = new TextEncoder().encode(`${quizId}:${word}`);
+  const digest = await crypto.subtle.digest("SHA-256", bytes);
+  return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+// state 칸은 방 사람 누구나 아무 값이나 쓸 수 있으므로, 읽을 때 모양을 확인한다.
+function readQuiz(state) {
+  const q = state?.quiz;
+  if (!q || typeof q !== "object") return null;
+  if (typeof q.id !== "string" || typeof q.initials !== "string" || typeof q.hash !== "string") return null;
+  const s = q.solved && typeof q.solved === "object" ? q.solved : null;
+  return {
+    id: q.id,
+    by: String(q.by ?? ""),
+    byName: String(q.byName ?? ""),
+    initials: q.initials,
+    hash: q.hash,
+    solved: s ? { uid: String(s.uid ?? ""), name: String(s.name ?? ""), answer: String(s.answer ?? "") } : null,
+  };
+}
+
+function readScores(state) {
+  const scores = state?.scores;
+  return scores && typeof scores === "object" ? scores : {};
+}
+
+function scoreOf(scores, id) {
+  const n = Number(scores[id]);
+  return Number.isFinite(n) && n > 0 ? Math.floor(n) : 0;
+}
+
 // ── 방 만들기와 들어가기 ─────────────────────────────────────
 
 function randomCode() {
@@ -167,12 +225,18 @@ export async function myNameIn(code) {
 
 // ── 방 안 ────────────────────────────────────────────────────
 
-// 방에 들어가 사람·접속·대화를 받아 온다.
-// handlers.onPeople(people)      사람 목록 [{ uid, name, me, here, checking }]
+// 방에 들어가 사람·접속·대화·퀴즈를 받아 온다.
+// handlers.onPeople(people)      사람 목록 [{ uid, name, me, here, checking, score }]
 // handlers.onMessages(messages)  대화 목록 [{ id, uid, name, text, at, mine }]
+// handlers.onQuiz(quiz)          지금 문제. 없으면 null
+//                                { id, initials, byName, byMe, byHere, solved: { name, answer, me } | null }
 // handlers.onConnection(state)   "connecting" | "connected" | "reconnecting"
 // handlers.onError(err)
-// 돌려주는 값: { send(text), leave() }
+// 돌려주는 값: { send(text), postQuiz(word), leave() }
+//
+// state 칸 모양
+//   quiz:   { id, by, byName, initials, hash, solved?: { uid, name, answer } }
+//   scores: { <uid>: 맞힌 수 }
 export function enterRoom(code, handlers) {
   checkRoomCode(code);
   const uid = myUid();
@@ -180,6 +244,7 @@ export function enterRoom(code, handlers) {
   let members = {};
   let online = {};
   let messages = [];
+  let state = null;
   let myConnection = null;
   let marking = false; // "들어와 있음" 을 적고 서버의 답을 기다리는 중
   let everConnected = false;
@@ -199,19 +264,67 @@ export function enterRoom(code, handlers) {
     return Boolean(value);
   };
 
+  const nameOf = (id) => {
+    const name = members[id]?.name;
+    return typeof name === "string" ? name : "";
+  };
+
   const showPeople = () => {
     if (closed) return;
-    const people = Object.entries(members).map(([id, member]) => {
+    const scores = readScores(state);
+    const people = Object.keys(members).map((id) => {
       const here = isHere(id);
       return {
         uid: id,
-        name: typeof member?.name === "string" ? member.name : "",
+        name: nameOf(id),
         me: id === uid,
         here,
         checking: id === uid && !here && marking, // 서버가 아직 답하지 않았다
+        score: scoreOf(scores, id),
       };
     });
     handlers.onPeople(people);
+  };
+
+  const showQuiz = () => {
+    if (closed) return;
+    const q = readQuiz(state);
+    if (!q) {
+      handlers.onQuiz(null);
+      return;
+    }
+    handlers.onQuiz({
+      id: q.id,
+      initials: q.initials,
+      byName: nameOf(q.by) || q.byName,
+      byMe: q.by === uid,
+      byHere: isHere(q.by),
+      solved: q.solved
+        ? { name: nameOf(q.solved.uid) || q.solved.name, answer: q.solved.answer, me: q.solved.uid === uid }
+        : null,
+    });
+  };
+
+  const stateRef = roomRef(code, "state");
+
+  // 맞힌 사람 기록과 점수 올리기. 여러 사람이 동시에 맞혀도 먼저 서버에 닿은 한 사람만 맞힌 것이 된다.
+  // applyLocally: false — 서버가 받아 주기 전에는 내 화면에도 바뀐 값을 보이지 않는다.
+  const solve = async (quizId, answer) => {
+    const name = nameOf(uid);
+    await runTransaction(
+      stateRef,
+      (current) => {
+        const q = readQuiz(current);
+        if (!q || q.id !== quizId || q.solved || q.by === uid) return undefined; // 이미 맞혔거나 문제가 바뀌었다
+        const scores = readScores(current);
+        return {
+          ...current,
+          quiz: { ...current.quiz, solved: { uid, name, answer } },
+          scores: { ...scores, [uid]: scoreOf(scores, uid) + 1 },
+        };
+      },
+      { applyLocally: false },
+    );
   };
 
   const showMessages = () => {
@@ -246,6 +359,7 @@ export function enterRoom(code, handlers) {
       (snap) => {
         members = snap.val() ?? {};
         showPeople();
+        showQuiz();
       },
       fail,
     ),
@@ -254,6 +368,16 @@ export function enterRoom(code, handlers) {
       (snap) => {
         online = snap.val() ?? {};
         showPeople();
+        showQuiz();
+      },
+      fail,
+    ),
+    onValue(
+      stateRef,
+      (snap) => {
+        state = snap.val();
+        showPeople();
+        showQuiz();
       },
       fail,
     ),
@@ -290,15 +414,30 @@ export function enterRoom(code, handlers) {
     }),
   ];
 
+  const myName = () => {
+    const name = nameOf(uid);
+    if (!name) throw new ChatError("not-member", "이 방의 별명을 찾지 못했어요. 방에 다시 들어가 주세요.");
+    return name;
+  };
+
   return {
     // 말을 보낸다. 보낸 시각은 서버가 받는 순간의 서버 시각으로 적힌다.
+    // 지금 문제의 정답이면, 말이 올라간 뒤 맞힌 사람과 점수를 state 칸에 적는다.
     async send(rawText) {
       const text = String(rawText ?? "").trim();
       checkText(text);
-      const name = members[uid]?.name;
-      if (typeof name !== "string" || !name) {
-        throw new ChatError("not-member", "이 방의 별명을 찾지 못했어요. 방에 다시 들어가 주세요.");
+      const name = myName();
+
+      const quiz = readQuiz(state);
+      let isAnswer = false;
+      if (quiz && !quiz.solved) {
+        isAnswer = (await answerHash(quiz.id, compact(text))) === quiz.hash;
+        if (isAnswer && quiz.by === uid) {
+          // 보내면 친구들에게 정답이 보이므로 보내지 않는다.
+          throw new ChatError("own-quiz", "내가 낸 문제는 맞힐 수 없어요. 정답이 보이지 않게 이 말은 보내지 않았어요.");
+        }
       }
+
       const messageRef = push(roomRef(code, "messages"));
       waiting.add(messageRef.key);
       try {
@@ -306,6 +445,43 @@ export function enterRoom(code, handlers) {
       } finally {
         waiting.delete(messageRef.key);
         showMessages();
+      }
+
+      if (isAnswer) {
+        // 말은 이미 올라갔으므로, 여기서 실패하면 보내기 실패가 아니라 따로 알린다.
+        solve(quiz.id, compact(text)).catch((err) =>
+          fail(new ChatError("solve-failed", `정답을 보냈지만 맞힌 것을 적지 못했어요. ${describeError(err)}`)),
+        );
+      }
+    },
+
+    // 새 문제를 낸다. 모두의 화면에는 초성만 보인다.
+    // 다른 사람이 낸 문제를 아직 아무도 못 맞혔고 그 사람이 방에 있으면 낼 수 없다.
+    async postQuiz(rawWord) {
+      const word = compact(rawWord);
+      checkWord(word);
+      const name = myName();
+      const id = crypto.randomUUID();
+      const hash = await answerHash(id, word);
+      const initials = toInitials(word);
+
+      let busyWith = "";
+      const result = await runTransaction(
+        stateRef,
+        (current) => {
+          busyWith = "";
+          const q = readQuiz(current);
+          if (q && !q.solved && q.by !== uid && isHere(q.by)) {
+            busyWith = nameOf(q.by) || q.byName || "다른 사람";
+            return undefined; // 그만둔다
+          }
+          const base = current && typeof current === "object" ? current : {};
+          return { ...base, quiz: { id, by: uid, byName: name, initials, hash } };
+        },
+        { applyLocally: false },
+      );
+      if (!result.committed) {
+        throw new ChatError("quiz-busy", `아직 ${busyWith} 님의 문제를 푸는 중이에요. 누가 맞히면 새 문제를 낼 수 있어요.`);
       }
     },
 
